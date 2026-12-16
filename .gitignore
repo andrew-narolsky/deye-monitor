@@ -1,0 +1,9 @@
+.env
+.venv/
+build/
+dist/
+backup/
+__pycache__/
+*.pyc
+.DS_Store
+.idea/
