@@ -3,8 +3,13 @@
 set -e
 cd "$(dirname "$0")"
 
+if [ ! -f .env ]; then
+  echo "No .env found: copy .env.example to .env and fill it in (see README.md)" >&2
+  exit 1
+fi
+
 [ -d .venv ] || python3 -m venv .venv
-.venv/bin/pip install -q rumps requests pycryptodome pyinstaller pillow
+.venv/bin/pip install -q -r requirements.txt pyinstaller pillow
 [ -f icon.icns ] || .venv/bin/python make_icon.py
 
 rm -rf build dist
