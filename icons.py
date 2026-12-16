@@ -4,6 +4,8 @@ from AppKit import (NSColor, NSFont, NSFontAttributeName, NSForegroundColorAttri
 
 BAR_HEIGHT = 22
 SYMBOL_POINTS = 13
+SYMBOL_GAP = 3  # symbol -> its value
+GROUP_GAP = 11  # value -> next symbol
 
 
 def symbol(name, points=SYMBOL_POINTS):
@@ -38,12 +40,13 @@ def bar_image(parts):
                 continue
             size = image.size()
             items.append(("sym", image, width, size))
-            width += size.width + 3
+            width += size.width + SYMBOL_GAP
         else:
             text = NSAttributedString.alloc().initWithString_attributes_(value, attrs)
             size = text.size()
             items.append(("txt", text, width, size))
-            width += size.width + 3
+            width += size.width + GROUP_GAP
+    width = max(width - GROUP_GAP, 1) if items and items[-1][0] == "txt" else width
 
     def draw(rect):
         for kind, obj, x, size in items:

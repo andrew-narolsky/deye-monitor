@@ -140,6 +140,9 @@ class DeyeApp(rumps.App):
             rumps.MenuItem("Відкрити логер", callback=self.open_logger),
             None,
         ]
+        for title, symbol in (("Оновити", "arrow.clockwise"), ("Відкрити логер", "globe")):
+            self.menu[title]._menuitem.setImage_(icons.symbol(symbol))
+        self.quit_button._menuitem.setImage_(icons.symbol("power"))
         # UI may only be touched from the main thread: this timer starts background fetches
         # when due and applies their results
         self.rendered_at = 0
@@ -205,7 +208,7 @@ class DeyeApp(rumps.App):
             f"PV{i} {cloud[f'DCPowerPV{i}']:.0f} W" for i in (1, 2, 3) if cloud.get(f"DCPowerPV{i}")
         )
         self.items["pv"].title = f"Сонце: {kw(pv)}" + (f"  ({strings})" if strings else "")
-        self.items["pv_day"].title = f"      сьогодні {today} · всього {total}"
+        self.items["pv_day"].title = f"Сьогодні {today} · всього {total}"
 
         self.items["house"].title = f"Будинок: {kw(house)} · сьогодні {num(cloud.get('DailyConsumption'))} kWh"
 
@@ -219,7 +222,7 @@ class DeyeApp(rumps.App):
             f"Батарея: {num(soc, '{:.0f}')}% · {battery_text} · {num(cloud.get('BMSTemperature'), '{:.0f}')} °C"
         )
         self.items["battery_day"].title = (
-            f"      сьогодні заряд {num(cloud.get('DailyChargingEnergy'))} · "
+            f"Сьогодні заряд {num(cloud.get('DailyChargingEnergy'))} · "
             f"розряд {num(cloud.get('DailyDischargingEnergy'))} kWh"
         )
 
@@ -230,7 +233,7 @@ class DeyeApp(rumps.App):
             grid_text = "—"
         self.items["grid"].title = f"Мережа: {grid_text} · {num(cloud.get('GridVoltageL1L2'), '{:.0f}')} V"
         self.items["grid_day"].title = (
-            f"      сьогодні куплено {num(cloud.get('DailyEnergyPurchased'))} · "
+            f"Сьогодні куплено {num(cloud.get('DailyEnergyPurchased'))} · "
             f"віддано {num(cloud.get('DailyGridFeedIn'))} kWh"
         )
 
@@ -250,13 +253,13 @@ class DeyeApp(rumps.App):
         self.set_icon("grid", "bolt.horizontal")
         self.set_icon("inverter", "thermometer.medium")
         self.set_icon("status", "cloud" if origin == "Хмара" else "antenna.radiowaves.left.and.right")
-        for key in ("pv_day", "battery_day", "grid_day"):
-            self.set_icon(key, None)
+        self.set_icon("pv_day", "calendar")
+        self.set_icon("battery_day", "arrow.left.arrow.right")
+        self.set_icon("grid_day", "arrow.up.arrow.down")
 
     def set_icon(self, key, name):
-        """Symbol next to a menu item; sub-lines get an empty icon so their text lines up."""
-        image = icons.symbol(name) if name else icons.spacer()
-        self.items[key]._menuitem.setImage_(image)
+        """Symbol next to a menu item."""
+        self.items[key]._menuitem.setImage_(icons.symbol(name))
 
     def set_bar(self, parts):
         item = getattr(self._nsapp, "nsstatusitem", None)
