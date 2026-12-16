@@ -132,7 +132,8 @@ class DeyeApp(rumps.App):
 
         keys = ["pv", "pv_day", "house", "battery", "battery_day", "grid", "grid_day", "inverter", None,
                 "status"]
-        self.items = {k: rumps.MenuItem("—") for k in keys if k}
+        # an item without a callback is disabled and macOS draws it grey; a no-op keeps it readable
+        self.items = {k: rumps.MenuItem("—", callback=lambda _: None) for k in keys if k}
         self.menu = [
             *(self.items[k] if k else None for k in keys),
             None,
