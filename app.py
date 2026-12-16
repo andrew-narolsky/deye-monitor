@@ -1,4 +1,4 @@
-"""macOS menu bar app that shows live data from a Deye inverter (local logger + Deye Cloud)."""
+"""macOS menu bar app that shows live data from a Deye inverter (Modbus TCP via the logger, or Deye Cloud)."""
 import logging
 from logging.handlers import RotatingFileHandler
 import threading
@@ -9,10 +9,14 @@ from pathlib import Path
 
 import rumps
 
-from deye_client import DeyeLogger, format_power, load_config
-from deye_cloud import CLOUD_KEYS, DeyeCloud
+import icons
 
-LOCAL_SECONDS = 60
+from deye_client import format_power, load_config
+from deye_cloud import CLOUD_KEYS, DeyeCloud
+from deye_modbus import DeyeModbus, ModbusError, host_from_url
+
+# defaults, can be overridden in .env: POLL_SECONDS, DATA_SOURCE (auto|modbus|cloud), MODBUS_HOST/PORT/UNIT
+MODBUS_SECONDS = 5
 CLOUD_SECONDS = 180  # inverter pushes data to the cloud every 3-5 min
 RETRY_SECONDS = 10
 HANG_SECONDS = 90  # a fetch running longer than this is considered stuck
@@ -63,8 +67,6 @@ class Source:
     def _run(self, generation):
         try:
             result = self.fetch()
-            if self.name == "local":
-                log.info("local: %s", result.info)
             pending, next_run = ("ok", result), time.monotonic() + self.interval
         except Exception as error:
             log.exception("%s fetch failed", self.name)
@@ -108,16 +110,28 @@ class DeyeApp(rumps.App):
     def __init__(self):
         super().__init__("Deye", title="☀️ …", quit_button="Вийти")
         self.config = load_config()
-        logger = DeyeLogger(self.config)
-        self.local = Source("local", logger.status, LOCAL_SECONDS)
-        self.sources = [self.local]
-        self.cloud = None
-        if all(self.config.get(k) for k in CLOUD_KEYS):
-            self.cloud = Source("cloud", DeyeCloud(self.config).inverter_data, CLOUD_SECONDS)
-            self.sources.append(self.cloud)
+        source = (self.config.get("DATA_SOURCE") or "auto").lower()
+        have_cloud = all(self.config.get(k) for k in CLOUD_KEYS)
+        if source == "cloud" and not have_cloud:
+            raise RuntimeError("DATA_SOURCE=cloud, but cloud keys are missing in .env")
+        cloud = DeyeCloud(self.config).inverter_data if have_cloud else None
+        modbus = DeyeModbus(
+            self.config.get("MODBUS_HOST") or host_from_url(self.config["APP_URL"]),
+            int(self.config.get("MODBUS_PORT") or 502),
+            int(self.config.get("MODBUS_UNIT") or 1),
+        ).inverter_data
+        if source == "cloud":
+            fetch, default_interval = cloud, CLOUD_SECONDS
+        elif source == "modbus" or not cloud:
+            fetch, default_interval = modbus, MODBUS_SECONDS
+        else:
+            fetch, default_interval = self.modbus_or_cloud(modbus, cloud), MODBUS_SECONDS
+        interval = max(1, int(self.config.get("POLL_SECONDS") or default_interval))
+        self.data = Source(source, fetch, interval)
+        self.sources = [self.data]
 
         keys = ["pv", "pv_day", "house", "battery", "battery_day", "grid", "grid_day", "inverter", None,
-                "local_status", "cloud_status"]
+                "status"]
         self.items = {k: rumps.MenuItem("—") for k in keys if k}
         self.menu = [
             *(self.items[k] if k else None for k in keys),
@@ -131,7 +145,26 @@ class DeyeApp(rumps.App):
         self.rendered_at = 0
         self.ui_timer = rumps.Timer(self.on_timer, 0.5)
         self.ui_timer.start()
-        log.info("started (cloud: %s)", bool(self.cloud))
+        log.info("started (source: %s, every %ss)", source, interval)
+
+    @staticmethod
+    def modbus_or_cloud(modbus, cloud):
+        """Modbus (fast, local); when the logger is unreachable, Deye Cloud (cached for CLOUD_SECONDS)."""
+        cached = {"at": 0, "data": None}
+
+        def fetch():
+            try:
+                data = modbus()
+                data["source"] = "Modbus"
+                return data
+            except ModbusError as error:
+                log.warning("modbus unavailable, using cloud: %s", error)
+                if time.monotonic() - cached["at"] >= CLOUD_SECONDS or cached["data"] is None:
+                    cached["data"], cached["at"] = cloud(), time.monotonic()
+                    cached["data"]["source"] = "Хмара"
+                return cached["data"]
+
+        return fetch
 
     def on_timer(self, _):
         changed = time.monotonic() - self.rendered_at >= RENDER_SECONDS
@@ -150,38 +183,31 @@ class DeyeApp(rumps.App):
         webbrowser.open(self.config["APP_URL"])
 
     def render(self):
-        local = self.local.fresh
-        cloud = (self.cloud.fresh if self.cloud else None) or {}
+        cloud = self.data.fresh or {}  # keys are the same for Modbus and Deye Cloud
 
-        # cloud first: the logger's web page lags (daily counter stuck at 0.0, power 10x off)
-        if cloud:
-            pv = cloud.get("TotalDCInputPower")
-            today = f"{num(cloud.get('PVDailyPowerGenerationActive'))} kWh"
-            total = f"{num(cloud.get('PVCumulativePowerGenerationActive'))} kWh"
-        elif local:
-            pv, today, total = local.power_w, local.get("yieldToday"), local.get("totalYield")
-        else:
-            pv, today, total = None, "—", "—"
+        pv = cloud.get("TotalDCInputPower")
+        today = f"{num(cloud.get('PVDailyPowerGenerationActive'))} kWh"
+        total = f"{num(cloud.get('PVCumulativePowerGenerationActive'))} kWh"
         soc = cloud.get("SOC")
         house = cloud.get("TotalConsumptionPower")
 
-        title = [f"☀️ {kw(pv)}"]
+        parts = [("sym", "sun.max.fill"), ("txt", kw(pv))]
         if isinstance(soc, float):
-            title.append(f"🔋{soc:.0f}%")
+            parts += [("sym", icons.battery_symbol(soc)), ("txt", f"{soc:.0f}%")]
         if isinstance(house, float):
-            title.append(f"🏠{kw(house)}")
-        title.append(f"⚡{today}")
-        if not local and not cloud:
-            title.append("⚠")
-        self.title = " · ".join(title)
+            parts += [("sym", "house.fill"), ("txt", kw(house))]
+        parts += [("sym", "bolt.fill"), ("txt", today)]
+        if not cloud:
+            parts.append(("sym", "exclamationmark.triangle.fill"))
+        self.set_bar(parts)
 
         strings = " · ".join(
             f"PV{i} {cloud[f'DCPowerPV{i}']:.0f} W" for i in (1, 2, 3) if cloud.get(f"DCPowerPV{i}")
         )
-        self.items["pv"].title = f"☀️ Сонце: {kw(pv)}" + (f"  ({strings})" if strings else "")
+        self.items["pv"].title = f"Сонце: {kw(pv)}" + (f"  ({strings})" if strings else "")
         self.items["pv_day"].title = f"      сьогодні {today} · всього {total}"
 
-        self.items["house"].title = f"🏠 Будинок: {kw(house)} · сьогодні {num(cloud.get('DailyConsumption'))} kWh"
+        self.items["house"].title = f"Будинок: {kw(house)} · сьогодні {num(cloud.get('DailyConsumption'))} kWh"
 
         battery = cloud.get("BatteryPower")
         if isinstance(battery, float):
@@ -190,7 +216,7 @@ class DeyeApp(rumps.App):
         else:
             battery_text = "—"
         self.items["battery"].title = (
-            f"🔋 Батарея: {num(soc, '{:.0f}')}% · {battery_text} · {num(cloud.get('BMSTemperature'), '{:.0f}')} °C"
+            f"Батарея: {num(soc, '{:.0f}')}% · {battery_text} · {num(cloud.get('BMSTemperature'), '{:.0f}')} °C"
         )
         self.items["battery_day"].title = (
             f"      сьогодні заряд {num(cloud.get('DailyChargingEnergy'))} · "
@@ -202,25 +228,42 @@ class DeyeApp(rumps.App):
             grid_text = "купуємо " + kw(grid) if grid > 0 else "віддаємо " + kw(grid) if grid < 0 else "0 W"
         else:
             grid_text = "—"
-        self.items["grid"].title = f"⚡ Мережа: {grid_text} · {num(cloud.get('GridVoltageL1L2'), '{:.0f}')} V"
+        self.items["grid"].title = f"Мережа: {grid_text} · {num(cloud.get('GridVoltageL1L2'), '{:.0f}')} V"
         self.items["grid_day"].title = (
             f"      сьогодні куплено {num(cloud.get('DailyEnergyPurchased'))} · "
             f"віддано {num(cloud.get('DailyGridFeedIn'))} kWh"
         )
 
-        alerts = local.get("alerts", "0") if local else "—"
         self.items["inverter"].title = (
-            f"🌡 Інвертор: DC {num(cloud.get('DC Temperature'), '{:.0f}')} °C · "
-            f"AC {num(cloud.get('AC Temperature'), '{:.0f}')} °C · аварії: {'немає' if alerts == '0' else alerts}"
+            f"Інвертор: DC {num(cloud.get('DC Temperature'), '{:.0f}')} °C · "
+            f"AC {num(cloud.get('AC Temperature'), '{:.0f}')} °C"
         )
 
-        self.items["local_status"].title = self.status_line("Логер", self.local)
-        if self.cloud:
-            collected = cloud.get("collectionTime")
-            when = f"дані на {datetime.fromtimestamp(collected):%H:%M}" if collected else ""
-            self.items["cloud_status"].title = self.status_line("Хмара", self.cloud, when)
-        else:
-            self.items["cloud_status"].title = "Хмара: не налаштована (.env)"
+        collected = cloud.get("collectionTime")
+        origin = cloud.get("source") or ("Хмара" if self.data.name == "cloud" else "Modbus")
+        when = f"дані на {datetime.fromtimestamp(collected):%H:%M}" if collected and origin == "Хмара" else ""
+        self.items["status"].title = self.status_line(origin, self.data, when)
+
+        self.set_icon("pv", "sun.max")
+        self.set_icon("house", "house")
+        self.set_icon("battery", icons.battery_symbol(soc))
+        self.set_icon("grid", "bolt.horizontal")
+        self.set_icon("inverter", "thermometer.medium")
+        self.set_icon("status", "cloud" if origin == "Хмара" else "antenna.radiowaves.left.and.right")
+        for key in ("pv_day", "battery_day", "grid_day"):
+            self.set_icon(key, None)
+
+    def set_icon(self, key, name):
+        """Symbol next to a menu item; sub-lines get an empty icon so their text lines up."""
+        image = icons.symbol(name) if name else icons.spacer()
+        self.items[key]._menuitem.setImage_(image)
+
+    def set_bar(self, parts):
+        item = getattr(self._nsapp, "nsstatusitem", None)
+        if item is None:
+            return
+        item.setTitle_("")
+        item.setImage_(icons.bar_image(parts))
 
     @staticmethod
     def status_line(name, source, extra=""):
