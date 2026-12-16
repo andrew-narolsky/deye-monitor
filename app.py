@@ -3,7 +3,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 import threading
 import time
-import webbrowser
+import subprocess
 from datetime import datetime
 from pathlib import Path
 
@@ -184,7 +184,9 @@ class DeyeApp(rumps.App):
             source.next_run = 0
 
     def open_logger(self, _):
-        webbrowser.open(self.config["APP_URL"])
+        # Safari by default (Chrome may lack the Local Network permission); BROWSER= in .env overrides it
+        browser = self.config.get("BROWSER") or "Safari"
+        subprocess.run(["open", "-a", browser, self.config["APP_URL"]], check=False)
 
     def render(self):
         cloud = self.data.fresh or {}  # keys are the same for Modbus and Deye Cloud
