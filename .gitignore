@@ -7,3 +7,9 @@ __pycache__/
 *.pyc
 .DS_Store
 .idea/
+
+# vendor web UI of the logger (reference copy, not ours to publish)
+page_index.html
+page_status.html
+page_utils.js
+web/
