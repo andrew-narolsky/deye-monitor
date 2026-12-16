@@ -86,9 +86,11 @@ def load_config():
     for key in ("APP_URL", "APP_LOGIN", "APP_PASS"):
         if os.environ.get(key):
             config[key] = os.environ[key]
-    missing = [k for k in ("APP_URL", "APP_LOGIN", "APP_PASS") if not config.get(k)]
-    if missing:
-        raise LoggerError(f"Missing config: {', '.join(missing)}")
+    # Modbus needs only the logger address; login/password are for the web CGI, the cloud keys for Deye Cloud
+    if not config.get("APP_URL") and not config.get("MODBUS_HOST"):
+        raise LoggerError("Missing config: APP_URL (or MODBUS_HOST)")
+    if not config.get("APP_URL"):
+        config["APP_URL"] = f"http://{config['MODBUS_HOST']}/"
     return config
 
 
@@ -119,6 +121,8 @@ def parse_public_key(text):
 class DeyeLogger:
     def __init__(self, config, timeout=10):
         self.base = config["APP_URL"].rstrip("/")
+        if not config.get("APP_LOGIN") or not config.get("APP_PASS"):
+            raise LoggerError("Missing config: APP_LOGIN, APP_PASS")
         self.user = config["APP_LOGIN"]
         self.password = config["APP_PASS"]
         self.timeout = timeout
